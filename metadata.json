@@ -1,0 +1,6 @@
+{
+  "name": "Social Publisher",
+  "description": "Create professional LinkedIn posts with AI, connect Facebook & Instagram, and manage cross-platform scheduling and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
