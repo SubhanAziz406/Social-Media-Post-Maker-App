@@ -1,6 +1,6 @@
 {
-  "name": "Social Publisher",
-  "description": "Create professional LinkedIn posts with AI, connect Facebook & Instagram, and manage cross-platform scheduling and analytics.",
+  "name": "LinkedIn Post Maker",
+  "description": "Create high-converting LinkedIn posts with trending infographics, flowcharts, graphs, and roadmaps. Dual freelancing and learning profiles with custom watermarks, 30-day auto retention, and daily scheduled reminders.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

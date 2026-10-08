@@ -1,13 +1,15 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.model.Post
-import com.example.data.model.Profile
-import com.example.data.model.AnalyticsSnapshot
+import com.example.data.model.TrendingPostItem
+import com.example.data.model.VisualPostType
 import com.example.data.repository.SocialRepository
+import com.example.notification.NotificationScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -15,46 +17,91 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+
+data class VisualRecommendation(
+    val visualType: VisualPostType,
+    val headline: String,
+    val reason: String,
+    val engagementTip: String
+)
 
 class SocialViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository: SocialRepository
-    private val prefs = application.getSharedPreferences("syncpost_prefs", android.content.Context.MODE_PRIVATE)
+    private val prefs = application.getSharedPreferences("syncpost_prefs", Context.MODE_PRIVATE)
+    private val notifPrefs = application.getSharedPreferences("linkedin_post_notification_prefs", Context.MODE_PRIVATE)
 
     val posts: StateFlow<List<Post>>
-    val profiles: StateFlow<List<Profile>>
-    val analytics: StateFlow<List<AnalyticsSnapshot>>
 
+    // Current Profile Mode: "FREELANCING" vs "LEARNING"
+    private val _currentProfileType = MutableStateFlow(prefs.getString("current_profile_type", "FREELANCING") ?: "FREELANCING")
+    val currentProfileType: StateFlow<String> = _currentProfileType.asStateFlow()
+
+    // Dual Independent Watermarks
+    private val _freelanceWatermark = MutableStateFlow(
+        prefs.getString("watermark_freelance", "@SubhanDev.Studio") ?: "@SubhanDev.Studio"
+    )
+    val freelanceWatermark: StateFlow<String> = _freelanceWatermark.asStateFlow()
+
+    private val _learningWatermark = MutableStateFlow(
+        prefs.getString("watermark_learning", "@CodeWithSubhan") ?: "@CodeWithSubhan"
+    )
+    val learningWatermark: StateFlow<String> = _learningWatermark.asStateFlow()
+
+    // Current Visual Diagram Type
+    private val _visualType = MutableStateFlow(VisualPostType.FLOWCHART)
+    val visualType: StateFlow<VisualPostType> = _visualType.asStateFlow()
+
+    // Multi-selection state for batch deleting posts
+    private val _isBatchSelectMode = MutableStateFlow(false)
+    val isBatchSelectMode: StateFlow<Boolean> = _isBatchSelectMode.asStateFlow()
+
+    private val _selectedPostIds = MutableStateFlow<Set<Int>>(emptySet())
+    val selectedPostIds: StateFlow<Set<Int>> = _selectedPostIds.asStateFlow()
+
+    // Notification Scheduling Settings
+    private val _freelanceNotifHour = MutableStateFlow(notifPrefs.getInt(NotificationScheduler.KEY_FREELANCE_HOUR, 9))
+    val freelanceNotifHour: StateFlow<Int> = _freelanceNotifHour.asStateFlow()
+
+    private val _freelanceNotifMinute = MutableStateFlow(notifPrefs.getInt(NotificationScheduler.KEY_FREELANCE_MINUTE, 0))
+    val freelanceNotifMinute: StateFlow<Int> = _freelanceNotifMinute.asStateFlow()
+
+    private val _freelanceNotifEnabled = MutableStateFlow(notifPrefs.getBoolean(NotificationScheduler.KEY_FREELANCE_ENABLED, true))
+    val freelanceNotifEnabled: StateFlow<Boolean> = _freelanceNotifEnabled.asStateFlow()
+
+    private val _learningNotifHour = MutableStateFlow(notifPrefs.getInt(NotificationScheduler.KEY_LEARNING_HOUR, 18))
+    val learningNotifHour: StateFlow<Int> = _learningNotifHour.asStateFlow()
+
+    private val _learningNotifMinute = MutableStateFlow(notifPrefs.getInt(NotificationScheduler.KEY_LEARNING_MINUTE, 0))
+    val learningNotifMinute: StateFlow<Int> = _learningNotifMinute.asStateFlow()
+
+    private val _learningNotifEnabled = MutableStateFlow(notifPrefs.getBoolean(NotificationScheduler.KEY_LEARNING_ENABLED, true))
+    val learningNotifEnabled: StateFlow<Boolean> = _learningNotifEnabled.asStateFlow()
+
+    // Post Composer State
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
     private val _generatedText = MutableStateFlow("")
     val generatedText: StateFlow<String> = _generatedText.asStateFlow()
 
-    private val _postResultEvent = MutableStateFlow<String?>(null)
-    val postResultEvent: StateFlow<String?> = _postResultEvent.asStateFlow()
-
-    private val _selectedTopic = MutableStateFlow("")
+    private val _selectedTopic = MutableStateFlow("Delivering Next.js & AI Web app for client in 12 days")
     val selectedTopic: StateFlow<String> = _selectedTopic.asStateFlow()
 
     private val _customGeminiKey = MutableStateFlow(prefs.getString("gemini_key", "") ?: "")
     val customGeminiKey: StateFlow<String> = _customGeminiKey.asStateFlow()
 
-    private val _defaultWatermark = MutableStateFlow(prefs.getString("default_watermark", "@MyBrand") ?: "@MyBrand")
-    val defaultWatermark: StateFlow<String> = _defaultWatermark.asStateFlow()
-
-    private val _selectedTemplateId = MutableStateFlow("none")
-    val selectedTemplateId: StateFlow<String> = _selectedTemplateId.asStateFlow()
-
-    private val _customWatermark = MutableStateFlow("")
-    val customWatermark: StateFlow<String> = _customWatermark.asStateFlow()
+    private val _postResultEvent = MutableStateFlow<String?>(null)
+    val postResultEvent: StateFlow<String?> = _postResultEvent.asStateFlow()
 
     init {
         val database = AppDatabase.getDatabase(application, viewModelScope)
         repository = SocialRepository(database.postDao())
+
+        // Purge expired 30-day posts automatically on startup
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.purgeExpiredPosts()
+        }
 
         posts = repository.allPosts.stateIn(
             scope = viewModelScope,
@@ -62,17 +109,164 @@ class SocialViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptyList()
         )
 
-        profiles = repository.allProfiles.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        // Initialize Notification Reminders
+        NotificationScheduler.scheduleDailyReminders(application)
+    }
 
-        analytics = repository.allAnalytics.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+    fun setProfileType(type: String) {
+        _currentProfileType.value = type
+        prefs.edit().putString("current_profile_type", type).apply()
+        // Suggest a relevant topic
+        if (type == "FREELANCING") {
+            _selectedTopic.value = "Delivering Next.js & AI Web MVP for client in 12 days"
+            _visualType.value = VisualPostType.FLOWCHART
+        } else {
+            _selectedTopic.value = "Full-Stack Web Dev & AI Engineer 2025 Roadmap"
+            _visualType.value = VisualPostType.ROADMAP
+        }
+    }
+
+    fun saveFreelanceWatermark(watermark: String) {
+        val clean = watermark.trim().ifBlank { "@SubhanDev.Studio" }
+        prefs.edit().putString("watermark_freelance", clean).apply()
+        _freelanceWatermark.value = clean
+    }
+
+    fun saveLearningWatermark(watermark: String) {
+        val clean = watermark.trim().ifBlank { "@CodeWithSubhan" }
+        prefs.edit().putString("watermark_learning", clean).apply()
+        _learningWatermark.value = clean
+    }
+
+    fun getActiveWatermark(): String {
+        return if (_currentProfileType.value == "FREELANCING") {
+            _freelanceWatermark.value
+        } else {
+            _learningWatermark.value
+        }
+    }
+
+    fun getRecommendation(
+        topic: String = _selectedTopic.value,
+        profile: String = _currentProfileType.value
+    ): VisualRecommendation {
+        val t = topic.lowercase()
+        return if (profile == "FREELANCING") {
+            when {
+                t.contains("price") || t.contains("pricing") || t.contains("hourly") || t.contains("retainer") ||
+                t.contains("vs") || t.contains("benchmark") || t.contains("speed") || t.contains("roi") ||
+                t.contains("metric") || t.contains("revenue") || t.contains("cost") || t.contains("bill") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.GRAPH,
+                        headline = "Benchmark Comparison Graph",
+                        reason = "Visual comparison graphs prove ROI and value-based outcomes, helping clients justify paying higher retainers.",
+                        engagementTip = "Clients convert 2.8x faster when they see visual ROI data vs hourly claims."
+                    )
+                }
+                t.contains("roadmap") || t.contains("phase") || t.contains("milestone") || t.contains("timeline") ||
+                t.contains("launch") || t.contains("plan") || t.contains("stages") || t.contains("deliver") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.ROADMAP,
+                        headline = "Client Delivery Milestone Roadmap",
+                        reason = "Milestone roadmaps eliminate client anxiety by demonstrating predictable sprint deliverables.",
+                        engagementTip = "Top founders save delivery roadmaps to benchmark their own project timelines."
+                    )
+                }
+                t.contains("stack") || t.contains("tools") || t.contains("next") || t.contains("react") ||
+                t.contains("ai") || t.contains("cheatsheet") || t.contains("tips") || t.contains("mistakes") ||
+                t.contains("do") || t.contains("avoid") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.CHEATSHEET,
+                        headline = "Tech Architecture Cheat Sheet",
+                        reason = "Production DOs vs AVOIDs rules get the highest organic reposts from non-technical founders and CTOs on LinkedIn.",
+                        engagementTip = "Has 3.4x higher share rate on LinkedIn engineering feeds."
+                    )
+                }
+                t.contains("stat") || t.contains("insight") || t.contains("takeaway") || t.contains("lesson") ||
+                (t.contains("mvp") && t.contains("day")) -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.INFOGRAPHIC,
+                        headline = "Velocity & Outcome Infographic",
+                        reason = "Highlights 3 key metrics that prove your freelance velocity and business impact.",
+                        engagementTip = "Quick-scanning infographic cards grab immediate attention in LinkedIn feeds."
+                    )
+                }
+                else -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.FLOWCHART,
+                        headline = "Step-by-Step Architecture Flowchart",
+                        reason = "Flowcharts are the #1 trending visual on LinkedIn right now for tech consultants and web developers.",
+                        engagementTip = "Clients immediately understand execution logic without getting lost in code."
+                    )
+                }
+            }
+        } else {
+            // INSTAGRAM & FACEBOOK: AUDIENCE EDUCATION & DAILY PROJECTS
+            when {
+                t.contains("roadmap") || t.contains("learn") || t.contains("path") || t.contains("guide") ||
+                t.contains("beginner") || t.contains("2025") || t.contains("2026") || t.contains("fullstack") ||
+                t.contains("developer") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.ROADMAP,
+                        headline = "Step-by-Step Learning Roadmap",
+                        reason = "Roadmaps are the #1 saved visual format on Instagram & Facebook. Tech followers save them to study.",
+                        engagementTip = "Gets up to 4.8x more bookmarks & saves on Instagram and Facebook tech groups."
+                    )
+                }
+                t.contains("how") || t.contains("agent") || t.contains("workflow") || t.contains("under the hood") ||
+                t.contains("loop") || t.contains("architecture") || t.contains("system") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.FLOWCHART,
+                        headline = "Visual Execution Flowchart",
+                        reason = "Flowcharts are the best format to teach followers complex logic (e.g. AI agent loops, auth flows).",
+                        engagementTip = "Followers grasp the entire mental model in seconds, boosting shares and comments."
+                    )
+                }
+                t.contains("vs") || t.contains("compare") || t.contains("comparison") || t.contains("benchmark") ||
+                t.contains("rust") || t.contains("performance") || t.contains("speed") || t.contains("python") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.GRAPH,
+                        headline = "Side-by-Side Performance Graph",
+                        reason = "Clear visual charts stop the feed scroll on Instagram & Facebook and spark high-engagement debates in comments.",
+                        engagementTip = "Triggers discussion and comments, pushing your post onto the Explore algorithm."
+                    )
+                }
+                t.contains("cheatsheet") || t.contains("clean code") || t.contains("tips") || t.contains("rules") ||
+                t.contains("syntax") || t.contains("do") || t.contains("avoid") || t.contains("practice") -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.CHEATSHEET,
+                        headline = "Clean Code & Best Practices Cheat Sheet",
+                        reason = "Cheat sheets are viral magnets on Instagram: followers save them for reference during hackathons or coding.",
+                        engagementTip = "Consistently achieves the highest save-to-reach ratio across all tech visual types."
+                    )
+                }
+                else -> {
+                    VisualRecommendation(
+                        visualType = VisualPostType.INFOGRAPHIC,
+                        headline = "Bite-Sized Key Takeaways Infographic",
+                        reason = "3 simple visual takeaways make it effortless for followers to learn a new concept from your daily projects.",
+                        engagementTip = "Perfect for single posts and carousel slides on Instagram and Facebook."
+                    )
+                }
+            }
+        }
+    }
+
+    fun setVisualType(type: VisualPostType) {
+        _visualType.value = type
+    }
+
+    fun generatePostWithSelectedType(chosenType: VisualPostType) {
+        _visualType.value = chosenType
+        generatePost()
+    }
+
+    fun updateSelectedTopic(topic: String) {
+        _selectedTopic.value = topic
+    }
+
+    fun updateGeneratedText(text: String) {
+        _generatedText.value = text
     }
 
     fun saveGeminiKey(key: String) {
@@ -80,38 +274,37 @@ class SocialViewModel(application: Application) : AndroidViewModel(application) 
         _customGeminiKey.value = key
     }
 
-    fun saveDefaultWatermark(watermark: String) {
-        prefs.edit().putString("default_watermark", watermark).apply()
-        _defaultWatermark.value = watermark
-    }
-
-    fun updateSelectedTopic(topic: String) {
-        _selectedTopic.value = topic
-    }
-
-    fun updateSelectedTemplateId(templateId: String) {
-        _selectedTemplateId.value = templateId
-    }
-
-    fun updateCustomWatermark(watermark: String) {
-        _customWatermark.value = watermark
-    }
-
     fun clearPostResultEvent() {
         _postResultEvent.value = null
     }
 
-    /**
-     * Create a professional draft post using Gemini AI.
-     */
-    fun createAIPostDraft(topic: String, platform: String) {
-        if (topic.isBlank()) return
+    // --- AI Post Generation & Visual Card Builder ---
+    fun generatePost() {
+        val topic = _selectedTopic.value.ifBlank { "Modern Web Development & AI Architecture" }
         viewModelScope.launch(Dispatchers.IO) {
             _isGenerating.value = true
-            _selectedTopic.value = topic
             try {
-                val output = repository.generatePost(topic, platform, _customGeminiKey.value)
+                val output = repository.generatePost(
+                    topic = topic,
+                    profileType = _currentProfileType.value,
+                    visualType = _visualType.value,
+                    customKey = _customGeminiKey.value
+                )
                 _generatedText.value = output
+
+                // Automatically save generated post into 30-day persistent storage
+                val newPost = Post(
+                    topic = topic,
+                    draftText = topic,
+                    approvedText = output,
+                    status = "SAVED_LIBRARY",
+                    postToLinkedIn = true,
+                    profileType = _currentProfileType.value,
+                    visualType = _visualType.value.key,
+                    watermarkText = getActiveWatermark()
+                )
+                repository.insertPost(newPost)
+                _postResultEvent.value = "✨ Post generated with ${_visualType.value.displayName} and saved to 30-day library!"
             } catch (e: Exception) {
                 _generatedText.value = "Failed to generate post: ${e.message}"
             } finally {
@@ -120,604 +313,104 @@ class SocialViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateGeneratedText(newText: String) {
-        _generatedText.value = newText
-    }
+    fun useTrendingTemplate(item: TrendingPostItem) {
+        setProfileType(item.profileType)
+        _selectedTopic.value = item.suggestedTopic
+        _visualType.value = item.recommendedVisualType
+        _generatedText.value = item.postContent
 
-    /**
-     * Saves a draft manually with visual styling and custom watermark.
-     */
-    fun saveDraft(
-        topic: String, 
-        text: String, 
-        toLinkedIn: Boolean, 
-        toFacebook: Boolean, 
-        toInstagram: Boolean, 
-        scheduleTime: Long = 0L,
-        visualTemplateId: String? = null,
-        watermarkText: String? = null
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val status = if (scheduleTime > 0) "SCHEDULED" else "DRAFT"
-            val newPost = Post(
-                topic = topic.ifBlank { "Social Update" },
-                draftText = topic,
-                approvedText = text,
-                status = status,
-                scheduledTime = scheduleTime,
-                postToLinkedIn = toLinkedIn,
-                postToFacebook = toFacebook,
-                postToInstagram = toInstagram,
-                visualTemplateId = visualTemplateId,
-                watermarkText = watermarkText
-            )
-            repository.insertPost(newPost)
-            _generatedText.value = "" // clear current draft state after successful save
-            _selectedTopic.value = ""
-            _selectedTemplateId.value = "none"
-            _customWatermark.value = ""
-        }
-    }
-
-    /**
-     * Saves a post to the library so the user can reuse/edit/republish it later.
-     */
-    fun saveToLibrary(
-        topic: String,
-        text: String,
-        toLinkedIn: Boolean,
-        toFacebook: Boolean,
-        toInstagram: Boolean,
-        visualTemplateId: String? = null,
-        watermarkText: String? = null
-    ) {
+        // Automatically save to 30-day library
         viewModelScope.launch(Dispatchers.IO) {
             val newPost = Post(
-                topic = topic.ifBlank { "Saved Update" },
-                draftText = topic,
-                approvedText = text,
+                topic = item.suggestedTopic,
+                draftText = item.hookText,
+                approvedText = item.postContent,
                 status = "SAVED_LIBRARY",
-                postToLinkedIn = toLinkedIn,
-                postToFacebook = toFacebook,
-                postToInstagram = toInstagram,
-                visualTemplateId = visualTemplateId,
-                watermarkText = watermarkText
+                postToLinkedIn = true,
+                profileType = item.profileType,
+                visualType = item.recommendedVisualType.key,
+                watermarkText = getActiveWatermark()
             )
             repository.insertPost(newPost)
-            _postResultEvent.value = "💾 Saved to Post Library successfully! You can reuse or edit it anytime from the Library panel."
         }
+
+        _postResultEvent.value = "🚀 Loaded '${item.title}' with ${item.recommendedVisualType.displayName}!"
     }
 
-    /**
-     * Instantly publishes the content across all selected platforms with one single click.
-     */
-    fun publishInstantly(
-        topic: String,
-        text: String,
-        toLinkedIn: Boolean,
-        toFacebook: Boolean,
-        toInstagram: Boolean,
-        visualTemplateId: String? = null,
-        watermarkText: String? = null
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val newPost = Post(
-                topic = topic.ifBlank { "Social Update" },
-                draftText = topic,
-                approvedText = text,
-                status = "DRAFT", // Will transition to PUBLISHED
-                postToLinkedIn = toLinkedIn,
-                postToFacebook = toFacebook,
-                postToInstagram = toInstagram,
-                visualTemplateId = visualTemplateId,
-                watermarkText = watermarkText
-            )
-            val insertedId = repository.insertPost(newPost)
-            val postWithId = newPost.copy(id = insertedId.toInt())
-            
-            // Invoke the instant publishing route
-            publishPostNow(postWithId)
-
-            // Reset composer fields
-            _generatedText.value = ""
-            _selectedTopic.value = ""
-            _selectedTemplateId.value = "none"
-            _customWatermark.value = ""
-        }
+    // --- Single and Multi-Select Batch Deletion ---
+    fun toggleBatchSelectMode() {
+        _isBatchSelectMode.value = !_isBatchSelectMode.value
+        _selectedPostIds.value = emptySet()
     }
 
-    /**
-     * Update dynamic OAuth configurations for a channel.
-     */
-    fun updateProfileOAuth(platformId: String, isRealMode: Boolean, accessToken: String?, customHandle: String?, customDisplayName: String?) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfiles = profiles.value
-            val profile = currentProfiles.find { it.platformId == platformId }
-            if (profile != null) {
-                val updated = profile.copy(
-                    isRealMode = isRealMode,
-                    accessToken = accessToken,
-                    handle = if (!customHandle.isNullOrBlank()) customHandle.trim() else profile.handle,
-                    displayName = if (!customDisplayName.isNullOrBlank()) customDisplayName.trim() else profile.displayName,
-                    isConnected = if (isRealMode) !accessToken.isNullOrBlank() else profile.isConnected
-                )
-                repository.updateProfile(updated)
-                _postResultEvent.value = "${platformId.replaceFirstChar { it.uppercase() }} profile has been securely updated in ${if (isRealMode) "Real OAuth Mode" else "Demo Mode"}."
-            }
+    fun togglePostSelection(postId: Int) {
+        val current = _selectedPostIds.value.toMutableSet()
+        if (current.contains(postId)) {
+            current.remove(postId)
+        } else {
+            current.add(postId)
         }
+        _selectedPostIds.value = current
     }
 
-    /**
-     * One-click instant publishing action.
-     * Integrates with real APIs when in isRealMode, else falls back to beautiful simulation.
-     */
-    fun publishPostNow(post: Post) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfiles = profiles.value
-            val activeChannels = mutableListOf<String>()
-            val results = mutableListOf<String>()
-            
-            if (post.postToLinkedIn) {
-                val p = currentProfiles.find { it.platformId == "linkedin" }
-                if (p != null && p.isConnected) {
-                    activeChannels.add("linkedin")
-                    if (p.isRealMode && !p.accessToken.isNullOrBlank()) {
-                        val res = com.example.data.api.RealSocialClient.publishToLinkedIn(p.accessToken!!, post.approvedText)
-                        results.add(res)
-                    } else {
-                        results.add("LinkedIn: (Demo) Simulated post successfully posted!")
-                    }
-                }
-            }
-            if (post.postToFacebook) {
-                val p = currentProfiles.find { it.platformId == "facebook" }
-                if (p != null && p.isConnected) {
-                    activeChannels.add("facebook")
-                    if (p.isRealMode && !p.accessToken.isNullOrBlank()) {
-                        val res = com.example.data.api.RealSocialClient.publishToFacebook(p.accessToken!!, p.customPageId, post.approvedText)
-                        results.add(res)
-                    } else {
-                        results.add("Facebook: (Demo) Simulated post successfully posted!")
-                    }
-                }
-            }
-            if (post.postToInstagram) {
-                val p = currentProfiles.find { it.platformId == "instagram" }
-                if (p != null && p.isConnected) {
-                    activeChannels.add("instagram")
-                    if (p.isRealMode && !p.accessToken.isNullOrBlank()) {
-                        val res = com.example.data.api.RealSocialClient.publishToInstagram(p.accessToken!!, p.customPageId, post.approvedText)
-                        results.add(res)
-                    } else {
-                        results.add("Instagram: (Demo) Simulated post successfully posted!")
-                    }
-                }
-            }
-
-            if (activeChannels.isEmpty()) {
-                _postResultEvent.value = "Failure: No selected platform is currently connected. Go to 'Profiles' tab to connect your channels!"
-                return@launch
-            }
-
-            // Always update local status to published and trigger visual analytics logs boost
-            repository.simulatePublishPost(post, activeChannels)
-            
-            // Deliver actual consolidated response string to UI
-            _postResultEvent.value = results.joinToString("\n")
-        }
+    fun selectAllPosts(ids: List<Int>) {
+        _selectedPostIds.value = ids.toSet()
     }
 
-    /**
-     * Delete a single post by ID.
-     */
+    fun clearPostSelection() {
+        _selectedPostIds.value = emptySet()
+        _isBatchSelectMode.value = false
+    }
+
     fun deletePost(postId: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.deletePost(postId)
+            _postResultEvent.value = "🗑️ Post deleted successfully."
         }
     }
 
-    /**
-     * Toggle social profile connection state in "just one click".
-     */
-    fun toggleConnection(platformId: String, currentConnected: Boolean) {
+    fun deleteSelectedPosts() {
+        val idsToDelete = _selectedPostIds.value.toList()
+        if (idsToDelete.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            repository.toggleProfileConnection(platformId, currentConnected)
+            repository.deletePostsByIds(idsToDelete)
+            _selectedPostIds.value = emptySet()
+            _isBatchSelectMode.value = false
+            _postResultEvent.value = "🗑️ Deleted ${idsToDelete.size} post(s)."
         }
     }
 
-    /**
-     * Detects if the official social media application is installed on the user's phone.
-     * If found, automatically connects/binds the account to the native app, setting the handle.
-     */
-    fun bindLocalDeviceApp(platformId: String, context: android.content.Context) {
-        val packageName = when (platformId) {
-            "facebook" -> "com.facebook.katana"
-            "linkedin" -> "com.linkedin.android"
-            "instagram" -> "com.instagram.android"
-            else -> ""
-        }
-        
-        val isInstalled = if (packageName.isNotEmpty()) {
-            try {
-                context.packageManager.getPackageInfo(packageName, 0)
-                true
-            } catch (e: Exception) {
-                false
-            }
-        } else {
-            false
-        }
-        
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfiles = profiles.value
-            val profile = currentProfiles.find { it.platformId == platformId }
-            if (profile != null) {
-                val updated = if (isInstalled) {
-                    profile.copy(
-                        isConnected = true,
-                        isRealMode = false,
-                        handle = "@LocalInstalledApp",
-                        displayName = "Linked Local ${platformId.replaceFirstChar { it.uppercase() }} App"
-                    )
-                } else {
-                    // Safe mock bridge if physical device has it uninstalled
-                    profile.copy(
-                        isConnected = true,
-                        isRealMode = false,
-                        handle = "@LocalBridgeMode",
-                        displayName = "Connected Local App"
-                    )
-                }
-                repository.updateProfile(updated)
-                _postResultEvent.value = if (isInstalled) {
-                    "Successfully detected and connected your local ${platformId.replaceFirstChar { it.uppercase() }} application!"
-                } else {
-                    "Connected ${platformId.replaceFirstChar { it.uppercase() }} in Local Bridge Mode! Feel free to configure real OAuth anytime."
-                }
-            }
-        }
+    // --- Daily Notification Settings ---
+    fun updateFreelanceNotificationSettings(enabled: Boolean, hour: Int, minute: Int) {
+        notifPrefs.edit()
+            .putBoolean(NotificationScheduler.KEY_FREELANCE_ENABLED, enabled)
+            .putInt(NotificationScheduler.KEY_FREELANCE_HOUR, hour)
+            .putInt(NotificationScheduler.KEY_FREELANCE_MINUTE, minute)
+            .apply()
+        _freelanceNotifEnabled.value = enabled
+        _freelanceNotifHour.value = hour
+        _freelanceNotifMinute.value = minute
+
+        NotificationScheduler.scheduleDailyReminders(getApplication())
+        _postResultEvent.value = "🔔 Freelance daily suggestion scheduled for %02d:%02d".format(hour, minute)
     }
 
-    /**
-     * Direct launch or deep link to native mobile application on the user's device.
-     */
-    fun launchLocalDeviceApp(platformId: String, context: android.content.Context) {
-        val packageName = when (platformId) {
-            "facebook" -> "com.facebook.katana"
-            "linkedin" -> "com.linkedin.android"
-            "instagram" -> "com.instagram.android"
-            else -> ""
-        }
-        
-        if (packageName.isNotEmpty()) {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-            if (launchIntent != null) {
-                launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(launchIntent)
-                _postResultEvent.value = "Launching local ${platformId.replaceFirstChar { it.uppercase() }} app..."
-            } else {
-                val url = when (platformId) {
-                    "facebook" -> "fb://feed"
-                    "linkedin" -> "linkedin://"
-                    "instagram" -> "instagram://"
-                    else -> ""
-                }
-                if (url.isNotEmpty()) {
-                    try {
-                        val uriIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(uriIntent)
-                        _postResultEvent.value = "Launching local ${platformId.replaceFirstChar { it.uppercase() }} app..."
-                    } catch (e: Exception) {
-                        _postResultEvent.value = "Could not launch ${platformId.replaceFirstChar { it.uppercase() }} app directly. Is it installed?"
-                    }
-                }
-            }
-        }
+    fun updateLearningNotificationSettings(enabled: Boolean, hour: Int, minute: Int) {
+        notifPrefs.edit()
+            .putBoolean(NotificationScheduler.KEY_LEARNING_ENABLED, enabled)
+            .putInt(NotificationScheduler.KEY_LEARNING_HOUR, hour)
+            .putInt(NotificationScheduler.KEY_LEARNING_MINUTE, minute)
+            .apply()
+        _learningNotifEnabled.value = enabled
+        _learningNotifHour.value = hour
+        _learningNotifMinute.value = minute
+
+        NotificationScheduler.scheduleDailyReminders(getApplication())
+        _postResultEvent.value = "🔔 Learning daily roadmap suggestion scheduled for %02d:%02d".format(hour, minute)
     }
 
-    /**
-     * Publishes content by triggering the native Android system Share Sheet, 
-     * letting users instantly post using any of their installed social media apps.
-     */
-    fun shareTextToDeviceApps(context: android.content.Context, text: String) {
-        val sendIntent = android.content.Intent().apply {
-            action = android.content.Intent.ACTION_SEND
-            putExtra(android.content.Intent.EXTRA_TEXT, text)
-            type = "text/plain"
-        }
-        val shareIntent = android.content.Intent.createChooser(sendIntent, "Share Draft Post via Device App:").apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(shareIntent)
-            _postResultEvent.value = "Opening native share sheet..."
-        } catch (e: Exception) {
-            _postResultEvent.value = "Error opening share sheet: ${e.localizedMessage}"
-        }
-    }
-
-    /**
-     * Facilitates adding test mock postings to visual logs
-     */
-    fun generateQuickRandomMetric() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val simpleDateFormat = SimpleDateFormat("EEE", Locale.US)
-            val dayStr = simpleDateFormat.format(Date())
-            val platforms = listOf("linkedin", "facebook", "instagram")
-            for (p in platforms) {
-                val valViews = (100..400).random()
-                val valLikes = (10..50).random()
-                val newS = AnalyticsSnapshot(
-                    platformId = p,
-                    dateLabel = dayStr,
-                    views = valViews,
-                    likes = valLikes,
-                    comments = valLikes / 4,
-                    shares = valLikes / 10
-                )
-                repository.forceAddAnalyticsSnapshot(newS)
-            }
-            _postResultEvent.value = "Refreshed analytics graphs with real-time API simulation updates!"
-        }
-    }
-
-    /**
-     * Instantly connects all profiles in one-click for rapid setup.
-     */
-    fun connectAllProfiles(context: android.content.Context) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfiles = profiles.value
-            val updatedProfiles = currentProfiles.map { profile ->
-                val packageName = when (profile.platformId) {
-                    "facebook" -> "com.facebook.katana"
-                    "linkedin" -> "com.linkedin.android"
-                    "instagram" -> "com.instagram.android"
-                    else -> ""
-                }
-                val isInstalled = if (packageName.isNotEmpty()) {
-                    try {
-                        context.packageManager.getPackageInfo(packageName, 0)
-                        true
-                    } catch (e: Exception) {
-                        false
-                    }
-                } else {
-                    false
-                }
-                
-                profile.copy(
-                    isConnected = true,
-                    isRealMode = false,
-                    handle = if (isInstalled) "@LocalInstalledApp" else "@LocalBridgeMode",
-                    displayName = if (isInstalled) "Linked Local ${profile.platformId.replaceFirstChar { it.uppercase() }} App" else "Connected ${profile.platformId.replaceFirstChar { it.uppercase() }} Bridge"
-                )
-            }
-            updatedProfiles.forEach { repository.updateProfile(it) }
-            _postResultEvent.value = "⚡ Connected all social media accounts successfully on your device in one click!"
-        }
-    }
-
-    // --- OAuth 2.0 Integration State & API Handlers ---
-    private val _facebookPages = MutableStateFlow<List<com.example.data.api.OAuthClient.FacebookPage>>(emptyList())
-    val facebookPages: StateFlow<List<com.example.data.api.OAuthClient.FacebookPage>> = _facebookPages.asStateFlow()
-
-    private val _oauthError = MutableStateFlow<String?>(null)
-    val oauthError: StateFlow<String?> = _oauthError.asStateFlow()
-
-    private val _isOAuthProcessing = MutableStateFlow(false)
-    val isOAuthProcessing: StateFlow<Boolean> = _isOAuthProcessing.asStateFlow()
-
-    private var oauthState: String = ""
-    private var fbUserAccessToken: String = ""
-    private var initiatedPlatform: String = "" // "facebook", "instagram", "linkedin"
-
-    fun generateOAuthState(): String {
-        oauthState = java.util.UUID.randomUUID().toString()
-        return oauthState
-    }
-
-    fun clearOAuthError() {
-        _oauthError.value = null
-    }
-
-    fun clearFacebookPages() {
-        _facebookPages.value = emptyList()
-    }
-
-    /**
-     * Initiates OAuth and returns the correct official authorization URL.
-     */
-    fun initiateOAuth(platformId: String): String {
-        initiatedPlatform = platformId
-        val state = generateOAuthState()
-        
-        val fbClientId = try { com.example.BuildConfig.FACEBOOK_CLIENT_ID } catch (e: Exception) { "" }
-        val fbRedirectUri = try { com.example.BuildConfig.FACEBOOK_REDIRECT_URI } catch (e: Exception) { "com.aistudio.socialpublisher://oauth" }
-        val liClientId = try { com.example.BuildConfig.LINKEDIN_CLIENT_ID } catch (e: Exception) { "" }
-        val liRedirectUri = try { com.example.BuildConfig.LINKEDIN_REDIRECT_URI } catch (e: Exception) { "com.aistudio.socialpublisher://oauth" }
-
-        return when (platformId) {
-            "facebook", "instagram" -> {
-                "https://www.facebook.com/v18.0/dialog/oauth?" +
-                        "client_id=$fbClientId" +
-                        "&redirect_uri=$fbRedirectUri" +
-                        "&state=$state" +
-                        "&scope=public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish" +
-                        "&response_type=code"
-            }
-            "linkedin" -> {
-                "https://www.linkedin.com/oauth/v2/authorization?" +
-                        "response_type=code" +
-                        "&client_id=$liClientId" +
-                        "&redirect_uri=$liRedirectUri" +
-                        "&state=$state" +
-                        "&scope=openid%20profile%20w_member_social%20email"
-            }
-            else -> ""
-        }
-    }
-
-    /**
-     * Exchanges auth code for tokens and fetches account information.
-     */
-    fun handleAuthCode(platformId: String, code: String, receivedState: String) {
-        if (receivedState != oauthState) {
-            _oauthError.value = "CSRF Error: OAuth state parameter mismatch. Authorization aborted for security."
-            return
-        }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            _isOAuthProcessing.value = true
-            _oauthError.value = null
-            
-            val fbClientId = try { com.example.BuildConfig.FACEBOOK_CLIENT_ID } catch (e: Exception) { "" }
-            val fbClientSecret = try { com.example.BuildConfig.FACEBOOK_CLIENT_SECRET } catch (e: Exception) { "" }
-            val fbRedirectUri = try { com.example.BuildConfig.FACEBOOK_REDIRECT_URI } catch (e: Exception) { "com.aistudio.socialpublisher://oauth" }
-            
-            val liClientId = try { com.example.BuildConfig.LINKEDIN_CLIENT_ID } catch (e: Exception) { "" }
-            val liClientSecret = try { com.example.BuildConfig.LINKEDIN_CLIENT_SECRET } catch (e: Exception) { "" }
-            val liRedirectUri = try { com.example.BuildConfig.LINKEDIN_REDIRECT_URI } catch (e: Exception) { "com.aistudio.socialpublisher://oauth" }
-
-            try {
-                when (platformId) {
-                    "facebook", "instagram" -> {
-                        val token = com.example.data.api.OAuthClient.exchangeFacebookCode(code, fbClientId, fbClientSecret, fbRedirectUri)
-                        if (token == null) {
-                            _oauthError.value = "Failed to exchange authorization code for Facebook access token."
-                            return@launch
-                        }
-                        fbUserAccessToken = token
-                        val pages = com.example.data.api.OAuthClient.fetchFacebookPages(token)
-                        if (pages.isEmpty()) {
-                            _oauthError.value = "No Facebook Pages found. You must own or manage at least one Facebook Page to connect."
-                        } else {
-                            _facebookPages.value = pages
-                        }
-                    }
-                    "linkedin" -> {
-                        val token = com.example.data.api.OAuthClient.exchangeLinkedInCode(code, liClientId, liClientSecret, liRedirectUri)
-                        if (token == null) {
-                            _oauthError.value = "Failed to exchange authorization code for LinkedIn access token."
-                            return@launch
-                        }
-                        val profileInfo = com.example.data.api.OAuthClient.fetchLinkedInProfile(token)
-                        if (profileInfo == null) {
-                            _oauthError.value = "Failed to fetch LinkedIn profile details."
-                            return@launch
-                        }
-                        val currentProfiles = profiles.value
-                        val linkedInProfile = currentProfiles.find { it.platformId == "linkedin" }
-                        if (linkedInProfile != null) {
-                            val updated = linkedInProfile.copy(
-                                isConnected = true,
-                                isRealMode = true,
-                                accessToken = token,
-                                customPageId = profileInfo.id,
-                                displayName = profileInfo.displayName,
-                                handle = "in/${profileInfo.id}",
-                                avatarUrl = profileInfo.avatarUrl ?: linkedInProfile.avatarUrl
-                            )
-                            repository.updateProfile(updated)
-                            _postResultEvent.value = "🎉 Connected LinkedIn Profile: ${profileInfo.displayName} successfully!"
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                _oauthError.value = "OAuth Error: ${e.localizedMessage ?: "Unknown network/API error occurred."}"
-            } finally {
-                _isOAuthProcessing.value = false
-            }
-        }
-    }
-
-    /**
-     * Binds selected Facebook page and checks linked Instagram account automatically.
-     */
-    fun selectFacebookPage(page: com.example.data.api.OAuthClient.FacebookPage) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _isOAuthProcessing.value = true
-            try {
-                // 1. Connect Facebook
-                val currentProfiles = profiles.value
-                val fbProfile = currentProfiles.find { it.platformId == "facebook" }
-                if (fbProfile != null) {
-                    val updatedFb = fbProfile.copy(
-                        isConnected = true,
-                        isRealMode = true,
-                        accessToken = page.accessToken,
-                        customPageId = page.id,
-                        displayName = "${page.name} (FB Page)",
-                        handle = "fb.com/${page.id}"
-                    )
-                    repository.updateProfile(updatedFb)
-                }
-
-                // 2. Query connected Instagram business account
-                val igAccount = com.example.data.api.OAuthClient.fetchInstagramAccount(page.id, page.accessToken)
-                val igProfile = currentProfiles.find { it.platformId == "instagram" }
-                
-                if (igAccount != null) {
-                    if (igProfile != null) {
-                        val updatedIg = igProfile.copy(
-                            isConnected = true,
-                            isRealMode = true,
-                            accessToken = page.accessToken,
-                            customPageId = igAccount.id,
-                            displayName = igAccount.name,
-                            handle = "@${igAccount.username}",
-                            avatarUrl = igAccount.profilePictureUrl ?: igProfile.avatarUrl
-                        )
-                        repository.updateProfile(updatedIg)
-                        _postResultEvent.value = "🎉 Successfully connected Facebook Page '${page.name}' and its linked Instagram Business account '@${igAccount.username}'!"
-                    }
-                } else {
-                    // Reset Instagram if we were specifically trying to connect Instagram
-                    if (initiatedPlatform == "instagram") {
-                        _oauthError.value = "Instagram Error: No connected Instagram Business/Creator account found on Facebook Page '${page.name}'. Please link an Instagram Business account to this Facebook Page."
-                    } else {
-                        _postResultEvent.value = "🎉 Connected Facebook Page '${page.name}'. (No linked Instagram Business account detected on this page.)"
-                    }
-                }
-            } catch (e: Exception) {
-                _oauthError.value = "Error binding page: ${e.localizedMessage}"
-            } finally {
-                _isOAuthProcessing.value = false
-                _facebookPages.value = emptyList()
-            }
-        }
-    }
-
-    /**
-     * Resets the profile and clears all OAuth credentials securely.
-     */
-    fun disconnectPlatform(platformId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfiles = profiles.value
-            val profile = currentProfiles.find { it.platformId == platformId }
-            if (profile != null) {
-                val updated = profile.copy(
-                    isConnected = false,
-                    isRealMode = false,
-                    accessToken = null,
-                    customPageId = null,
-                    displayName = "Alex Reed (${platformId.replaceFirstChar { it.uppercase() }})",
-                    handle = when (platformId) {
-                        "linkedin" -> "in/alex-reed-dev"
-                        "facebook" -> "fb.com/alexreed.biz"
-                        else -> "@alex_creates"
-                    },
-                    avatarUrl = when (platformId) {
-                        "linkedin" -> "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80"
-                        "facebook" -> "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80"
-                        else -> "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=150&q=80"
-                    }
-                )
-                repository.updateProfile(updated)
-                _postResultEvent.value = "🔌 Disconnected ${platformId.replaceFirstChar { it.uppercase() }} profile and cleared stored credentials successfully."
-            }
-        }
+    fun testNotification(profileType: String) {
+        NotificationScheduler.triggerTestNotification(getApplication(), profileType)
+        _postResultEvent.value = "📲 Test notification sent for ${if (profileType == "FREELANCING") "Freelancing" else "Learning"}!"
     }
 }
-
