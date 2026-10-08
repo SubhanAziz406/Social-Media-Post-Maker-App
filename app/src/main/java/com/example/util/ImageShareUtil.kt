@@ -65,22 +65,22 @@ object ImageShareUtil {
         }
         canvas.drawRoundRect(RectF(30f, 30f, width - 30f, height - 30f), 32f, 32f, borderPaint)
 
-        // Main Title (Clean & prominent without top category or profile badges)
-        val titlePaint = Paint().apply {
-            isAntiAlias = true
-            color = Color.WHITE
-            textSize = 50f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val safeTitle = if (title.length > 55) title.take(52) + "..." else title
-        canvas.drawText(safeTitle, 70f, 130f, titlePaint)
+        // Main Title (Multi-line word wrapped & auto-fitted so it never goes off screen)
+        val lastTitleY = drawWrappedTitle(
+            canvas = canvas,
+            title = title,
+            x = 70f,
+            maxWidth = width - 140f, // 940px maximum printable width
+            maxLines = 3
+        )
 
-        // Draw Content Area Box (Higher up now that top badges are removed)
+        // Draw Content Area Box (Adaptive top position based on title height)
+        val contentBoxTop = (lastTitleY + 25f).coerceAtLeast(175f).coerceAtMost(240f)
         val contentBoxPaint = Paint().apply {
             isAntiAlias = true
             color = Color.argb(160, 15, 23, 42)
         }
-        canvas.drawRoundRect(RectF(70f, 180f, width - 70f, height - 140f), 24f, 24f, contentBoxPaint)
+        canvas.drawRoundRect(RectF(70f, contentBoxTop, width - 70f, height - 130f), 24f, 24f, contentBoxPaint)
 
         val itemTextPaint = Paint().apply {
             isAntiAlias = true
@@ -382,5 +382,85 @@ object ImageShareUtil {
         val clip = ClipData.newPlainText("Post Content", text)
         clipboard.setPrimaryClip(clip)
         Toast.makeText(context, "📋 Post copied! Ready to paste into LinkedIn/IG/FB.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun drawWrappedTitle(
+        canvas: Canvas,
+        title: String,
+        x: Float,
+        maxWidth: Float,
+        maxLines: Int = 3
+    ): Float {
+        val cleanTitle = title.ifBlank { "Modern Web & AI Architecture" }.trim()
+
+        // Adaptive typography sizing: scales down if the title has many characters
+        val targetSize = when {
+            cleanTitle.length > 80 -> 34f
+            cleanTitle.length > 50 -> 38f
+            cleanTitle.length > 28 -> 42f
+            else -> 46f
+        }
+
+        val titlePaint = Paint().apply {
+            isAntiAlias = true
+            color = Color.WHITE
+            textSize = targetSize
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        val words = cleanTitle.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var currentLine = ""
+
+        for (word in words) {
+            val candidate = if (currentLine.isEmpty()) word else "$currentLine $word"
+            if (titlePaint.measureText(candidate) <= maxWidth) {
+                currentLine = candidate
+            } else {
+                if (currentLine.isNotEmpty()) {
+                    lines.add(currentLine)
+                    currentLine = word
+                } else {
+                    // Extremely long single word: truncate it safely so it never crosses the margin
+                    var subWord = word
+                    while (subWord.isNotEmpty() && titlePaint.measureText("$subWord...") > maxWidth) {
+                        subWord = subWord.dropLast(1)
+                    }
+                    lines.add(if (subWord.isNotEmpty()) "$subWord..." else word)
+                    currentLine = ""
+                }
+            }
+        }
+        if (currentLine.isNotEmpty()) {
+            lines.add(currentLine)
+        }
+
+        // Limit to maxLines and add ellipsis if needed so it never invades the diagram space
+        val displayLines = if (lines.size > maxLines) {
+            val trimmed = lines.take(maxLines).toMutableList()
+            var last = trimmed.last()
+            while (last.isNotEmpty() && titlePaint.measureText("$last...") > maxWidth) {
+                last = last.dropLast(1).trimEnd()
+            }
+            trimmed[trimmed.size - 1] = "$last..."
+            trimmed
+        } else {
+            lines
+        }
+
+        val lineHeight = targetSize * 1.28f
+        val startY = when (displayLines.size) {
+            1 -> 125f
+            2 -> 100f
+            else -> 85f
+        }
+
+        var currentY = startY
+        for (line in displayLines) {
+            canvas.drawText(line, x, currentY, titlePaint)
+            currentY += lineHeight
+        }
+
+        return currentY
     }
 }

@@ -63,13 +63,14 @@ fun VisualPostCardRenderer(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Title (Prominent at top)
+                // Title (Prominent at top, wraps gracefully up to 3 lines)
                 Text(
                     text = title.ifBlank { "Modern Web & AI Architecture" },
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
 
